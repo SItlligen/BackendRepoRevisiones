@@ -1,0 +1,5 @@
+{
+  "errorCode": "NotImplemented",
+  "message": "Unsupported RESTAPI version. The following versions are supported: v1.0-rev1, v1.0-rev2, v1.1-rev0, v1.1-rev1, v1.1-rev2, v1.2-rev0",
+  "resourceId": null
+}
