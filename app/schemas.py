@@ -2,8 +2,10 @@
 from typing import Any, Optional, List
 from pydantic import BaseModel, Field
 
-#SERVIDORES
 
+# =========================
+# SERVIDORES
+# =========================
 class ServerCreate(BaseModel):
     name: str
     base_url: str
@@ -11,6 +13,7 @@ class ServerCreate(BaseModel):
     password: str
     verify_tls: bool = False
     enabled: bool = True
+
 
 class ServerUpdate(BaseModel):
     name: Optional[str] = None
@@ -20,6 +23,7 @@ class ServerUpdate(BaseModel):
     verify_tls: Optional[bool] = None
     enabled: Optional[bool] = None
 
+
 class ServerRead(BaseModel):
     id: int
     name: str
@@ -28,8 +32,9 @@ class ServerRead(BaseModel):
     verify_tls: bool
     enabled: bool
 
-#REPORTES
-
+# =========================
+# REPORTES (internos de 8000)
+# =========================
 class ReportRead(BaseModel):
     id: int
     created_at: str

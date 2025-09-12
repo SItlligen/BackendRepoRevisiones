@@ -62,34 +62,31 @@ async def jobs_activity(
     run_by: Optional[str] = Query(None, description="Filtra por usuario/initiator (contenga)"),
     limit: int = Query(500, ge=1, le=5000),
     data_only: bool = Query(True, description="Solo sesiones con datos"),
-    min_gb: float = Query(0.01, ge=0.0, description="Umbral mínimo de GB"),
+    min_gb: float = Query(0.01, ge=0.0),
     types: Optional[str] = Query(None, description="CSV de tipos exactos (lowercase), ej: 'backup,replicajob'"),
     cli: VeeamClient = Depends(get_veeam),
 ):
     """
     Actividad de jobs cuyo nombre contiene 'job_name'. Si data_only=True, solo devuelve sesiones con GB>min_gb.
     """
-    # Usamos tu método optimizado que hidrata/infiere:
     sessions = await cli.list_activity(job_name_contains=job_name, days=days, run_by=run_by, limit=limit*3)
     if data_only or types or min_gb > 0.0:
-        # Filtro data-moving:
         want_types = {t.strip().lower() for t in (types or "").split(",") if t.strip()} or None
         filtered = []
         for s in sessions:
-            jn = (s.get("job_name") or s.get("name") or "").strip()
             stype = (s.get("type") or s.get("sessionType") or "").strip().lower()
             if want_types is not None and stype not in want_types:
                 continue
-            # Traer números finales (ya normalizados en list_activity -> normalize_session)
             total = float(s.get("processed_gb") or 0.0) + float(s.get("read_gb") or 0.0) + float(s.get("transferred_gb") or 0.0)
-            if data_only:
-                if total < float(min_gb):
-                    # Intento de enriquecimiento puntual
-                    sid = s.get("session_uid") or s.get("id") or s.get("sessionId")
-                    if sid:
+            if data_only and total < float(min_gb):
+                sid = s.get("session_uid") or s.get("id") or s.get("sessionId")
+                if sid:
+                    try:
                         tot = await cli.session_totals(str(sid))
                         if isinstance(tot, dict):
                             total = float(tot.get("processed_gb", 0.0)) + float(tot.get("read_gb", 0.0)) + float(tot.get("transferred_gb", 0.0))
+                    except Exception:
+                        pass
                 if total < float(min_gb):
                     continue
             filtered.append(s)
@@ -155,30 +152,20 @@ async def session_with_stats(session_id: str, cli: VeeamClient = Depends(get_vee
     return data
 
 # ----------------------------
-# NUEVOS ENDPOINTS “DATA-ONLY”
+# ALIAS COMPAT: /veeam/jobs/fast  (usa el fast real bajo el cap adecuado)
 # ----------------------------
-@router.get("/sessions/data-recent")
-async def sessions_data_recent(
-    days: int = Query(7, ge=1, le=365),
-    limit: int = Query(200, ge=1, le=2000),
-    min_gb: float = Query(0.01, ge=0.0),
-    types: Optional[str] = Query(None, description="CSV (lowercase) ej: 'backup,replicajob,agentbackupjob'"),
-    job_name_contains: str = Query("", description="Filtro por nombre de job (contenga)"),
-    cli: VeeamClient = Depends(get_veeam),
-):
-    return await cli.list_data_sessions(days=days, limit=limit, min_gb=min_gb, types_csv=types, job_name_contains=job_name_contains)
+def _cap(n: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(n)))
+    except Exception:
+        return lo
 
-@router.get("/users/{user}/activity")
-async def user_activity(
-    user: str,
-    days: int = Query(30, ge=1, le=365),
-    limit: int = Query(200, ge=1, le=2000),
-    min_gb: float = Query(0.0, ge=0.0),
-    types: Optional[str] = Query(None, description="CSV (lowercase) ej: 'backup,replicajob'"),
+@router.get("/jobs/fast", summary="Alias compat: lista rápida de jobs")
+async def jobs_fast_alias(
+    days: int = Query(365, ge=1, le=365, description="Ventana de días hacia atrás"),
+    session_limit: int = Query(400, ge=50, le=2000, description="Máximo de sesiones muestreadas"),
+    limit: int | None = Query(None, ge=1, le=20000, description="Alias legacy del session_limit"),
     cli: VeeamClient = Depends(get_veeam),
 ):
-    """
-    Historial del usuario (run_by contiene `user`), solo sesiones “data-moving”,
-    con posibilidad de umbral de GB.
-    """
-    return await cli.list_user_activity(user=user, days=days, limit=limit, min_gb=min_gb, types_csv=types)
+    sess_lim = _cap(limit if limit is not None else session_limit, 50, 2000)
+    return await cli.list_jobs_fast(days=days, session_limit=sess_lim)

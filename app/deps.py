@@ -1,13 +1,12 @@
 # app/deps.py
 from __future__ import annotations
-from typing import AsyncGenerator, Optional
+from typing import AsyncGenerator
 import os
 
 from fastapi import Depends, Query
 
-# OJO: este import asume que ya tienes el wrapper modular
-# en app/services/veeam/__init__.py que expone VeeamClient
-from .services.veeam import VeeamClient
+# Usamos el alias que exporta veeam_client (si existe app/services/veeam.py lo reusa).
+from .services.veeam_client import VeeamClient
 
 
 # --- Cliente Veeam ---------------------------------------------------------
@@ -16,19 +15,23 @@ async def get_veeam() -> AsyncGenerator[VeeamClient, None]:
     Devuelve una instancia de VeeamClient configurada desde settings/env.
     No guarda estado entre requests (httpx se crea por call dentro del cliente).
     """
-    # Si quieres, aquí podrías forzar overrides por env en caliente:
-    base_url = os.getenv("VEEAM_BASE_URL")
-    verify_tls = os.getenv("VEEAM_VERIFY_TLS")
-    username = os.getenv("VEEAM_USERNAME")
-    password = os.getenv("VEEAM_PASSWORD")
-    access_token = os.getenv("VEEAM_ACCESS_TOKEN")
+    # Permite overrides por entorno en caliente (útil en dev):
+    base_url = os.getenv("VEEAM_BASE_URL") or None
+    verify_tls_env = os.getenv("VEEAM_VERIFY_TLS")
+    verify_tls = None
+    if isinstance(verify_tls_env, str):
+        verify_tls = verify_tls_env.strip().lower() not in ("0", "false", "no")
+
+    username = os.getenv("VEEAM_USERNAME") or None
+    password = os.getenv("VEEAM_PASSWORD") or None
+    access_token = os.getenv("VEEAM_ACCESS_TOKEN") or None
 
     client = VeeamClient(
-        base_url=base_url or None,
-        verify_tls=(verify_tls.lower() == "true") if isinstance(verify_tls, str) else None,
-        username=username or None,
-        password=password or None,
-        access_token=access_token or None,
+        base_url=base_url,
+        verify_tls=verify_tls,
+        username=username,
+        password=password,
+        access_token=access_token,
     )
     try:
         yield client

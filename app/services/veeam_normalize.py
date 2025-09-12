@@ -1,7 +1,7 @@
 # app/services/veeam_normalize.py
 from __future__ import annotations
 from typing import Optional, Dict, Any
-from .veeam_helpers import as_dt, gb
+from .veeam_helpers import as_dt, gb, parse_bool
 
 def _pick_run_by(s: Dict[str, Any]) -> Optional[str]:
     """Heurística para detectar quién ejecutó la sesión."""
@@ -16,7 +16,15 @@ def _pick_run_by(s: Dict[str, Any]) -> Optional[str]:
             or initiator.get("account")
         )
 
-    cand = cand or s.get("userName") or s.get("username") or s.get("createdBy") or s.get("owner") or s.get("ownerName")
+    cand = (
+        cand
+        or s.get("userName")
+        or s.get("username")
+        or s.get("createdBy")
+        or s.get("owner")
+        or s.get("ownerName")
+        or s.get("sessionOwnerName")   # extra
+    )
 
     details = s.get("details") or s.get("summary") or {}
     if not cand and isinstance(details, dict):
@@ -35,8 +43,8 @@ def _normalize_outcome(s: Dict[str, Any]) -> str:
     Orden de búsqueda (de mayor a menor prioridad):
       1) s.result / s.lastResult (dict o string)
       2) s.summary.result / s.details.result (dict o string)
-      3) s.status (string)
-      4) s.state (string)
+      3) s.status
+      4) s.state
     Además, si en el 'message' aparece 'warning'/'error', se refleja.
     """
     def norm(x: Any) -> str:
@@ -53,7 +61,6 @@ def _normalize_outcome(s: Dict[str, Any]) -> str:
 
     def read_result_block(block: Any) -> str:
         if isinstance(block, dict):
-            # campos típicos: result | status | state | message | outcome | resultType
             out = (
                 block.get("result")
                 or block.get("status")
@@ -94,7 +101,7 @@ def _normalize_outcome(s: Dict[str, Any]) -> str:
     if o in syn_running:
         return "running"
 
-    # 5) Estados operativos “neutros” (si no hay mejor dato)
+    # 5) Estados operativos “neutros”
     if o in {"stopped", "stopping", "queued", "pending"}:
         return "stopped"
 
@@ -110,17 +117,22 @@ def _normalize_outcome(s: Dict[str, Any]) -> str:
 
 
 def normalize_job(j: dict) -> dict:
+    enabled_raw = (
+        j.get("isEnabled")
+        if "isEnabled" in j
+        else j.get("enabled", True)
+    )
     return {
         "veeam_uid": j.get("id") or j.get("jobId") or j.get("uid") or j.get("uid64"),
         "name": j.get("name") or j.get("jobName"),
         "type": j.get("type") or j.get("jobType"),
-        "enabled": bool(j.get("isEnabled", True)),
+        "enabled": parse_bool(enabled_raw, default=True),
         "raw": j,
     }
 
 
 def normalize_session(s: dict) -> dict:
-    # Outcome con prioridad al resultado (el client pudo inyectar 'result')
+    # Outcome con prioridad al resultado
     status = _normalize_outcome(s)
 
     # Horas UTC (como suelen venir)
@@ -132,7 +144,7 @@ def normalize_session(s: dict) -> dict:
     st_local = as_dt(s.get("_startLocal")) if s.get("_startLocal") else None
     en_local = as_dt(s.get("_endLocal"))   if s.get("_endLocal")   else None
 
-    # Stats (pueden venir en statistics o progress; el client ahora fusiona stats del detalle)
+    # Stats (pueden venir en statistics o progress)
     stats = s.get("statistics") or s.get("progress") or {}
     processed = stats.get("processed") or stats.get("processedData") or s.get("processed")
     read = stats.get("read") or stats.get("readData") or s.get("dataRead")
@@ -154,24 +166,23 @@ def normalize_session(s: dict) -> dict:
         else:
             success_cnt, warning_cnt, error_cnt = 0, 0, 0
 
-    # Ajuste final: evita 'stopped'/'unknown' si sabemos que terminó sin alertas
+    # Ajuste final para 'stopped'/'unknown'
     if status in {"stopped", "unknown"}:
         if int(error_cnt or 0) > 0:
             status = "error"
         elif int(warning_cnt or 0) > 0:
             status = "warning"
         else:
-            # Si tiene fin o duración y no hay alertas → tratar como success
             status = "success" if (en or dur) else status
 
-    # Métricas en GB: nunca None (caen a 0.0)
+    # Métricas en GB: nunca None
     processed_gb = gb(processed) or 0.0
     read_gb = gb(read) or 0.0
     transferred_gb = gb(transferred) or 0.0
 
     return {
         "session_uid": s.get("id") or s.get("sessionId"),
-        "status": status,                    # <- 'success'/'warning'/'error'/'running'
+        "status": status,                    # 'success'/'warning'/'error'/'running'
         "start_time": st,                    # UTC (FastAPI lo serializa ISO)
         "end_time": en,                      # UTC
         "start_time_local": st_local,        # Local del VBR (si disponible)

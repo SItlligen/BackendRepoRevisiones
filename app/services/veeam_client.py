@@ -53,6 +53,11 @@ except Exception:
     from ..database import session_scope  # type: ignore
     from ..models import Server  # type: ignore
 
+try:
+    from app.services.veeam_helpers import parse_bool  # robust boolean parsing
+except Exception:
+    from .veeam_helpers import parse_bool  # type: ignore
+
 __all__ = ["request", "request_json", "VeeamClient"]
 
 # ============================================================
@@ -145,7 +150,7 @@ def _resolve_from_env() -> Tuple[Optional[str], bool, Optional[str], Optional[st
 
     verify_tls_env = getattr(settings, "veeam_verify_tls", None)
     if verify_tls_env is None:
-        verify_tls = os.getenv("VEEAM_VERIFY_TLS", "true").lower() not in ("0", "false", "no")
+        verify_tls = parse_bool(os.getenv("VEEAM_VERIFY_TLS", "true"))
     else:
         verify_tls = bool(verify_tls_env)
 
@@ -162,6 +167,7 @@ def _resolve_from_env() -> Tuple[Optional[str], bool, Optional[str], Optional[st
 
     token = (
         getattr(settings, "veeam_access_token", None)
+        or os.getenv("VEEAM_ACCESS_TOKEN")
         or os.getenv("VEEAM_TOKEN")
         or os.getenv("VEEAM_BEARER_TOKEN")
         or _load_token_cache_file()
@@ -175,13 +181,13 @@ async def _login_password_grant(base_url: str, username: str, password: str, ver
     OAuth2 Password Grant de Veeam.
     """
     url = base_url.rstrip("/") + "/api/oauth2/token"
-    data = {"grant_type": "password", "username": username, "password": password}
+    data = {"grant_type": "password", "username": username, "password": password, "scope": "*"}
     headers = {
         "Accept": "application/json",
         "x-api-version": _api_version(),
         "Content-Type": "application/x-www-form-urlencoded",
     }
-    timeout = float(os.getenv("VEEAM_TIMEOUT", 120))
+    timeout = float(os.getenv("VEEAM_TIMEOUT", getattr(settings, "veeam_timeout", 120)))
     async with httpx.AsyncClient(timeout=timeout, verify=verify_tls) as client:
         r = await client.post(url, data=data, headers=headers)
         r.raise_for_status()

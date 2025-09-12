@@ -4,9 +4,15 @@ from __future__ import annotations
 import os
 import json
 from pathlib import Path
-from typing import Any, Mapping, Optional, Dict
+from typing import Any, Mapping, Optional, Dict, List
 
 import httpx
+
+try:
+    # para helpers que ya tienes
+    from app.services.veeam_helpers import to_list
+except Exception:
+    from .veeam_helpers import to_list  # type: ignore
 
 
 _TOKEN_CACHE_CANDIDATES = [
@@ -45,8 +51,7 @@ class VeeamClient:
     Cliente liviano para la API REST de Veeam B&R (v1).
     - Usa header 'x-api-version' (de .env VEEAM_API_VERSION; default '1.2-rev1').
     - Soporta auth por token directo o login por usuario/contraseña.
-    - Es compatible con lo que usan tus endpoints 'enriched' (._get_json, last_session_for_job, etc.)
-    - NO reemplaza tu veeam_client.py (coexisten).
+    - Compatible con endpoints “enriched” y fast.
     """
 
     def __init__(
@@ -66,10 +71,10 @@ class VeeamClient:
         if not self.base_url:
             raise RuntimeError("VEEAM_BASE_URL no configurado")
 
-        self.verify_ssl: bool = (
-            (verify_tls if isinstance(verify_tls, bool) else None)
-            if verify_tls is not None else None
-        ) or (os.getenv("VEEAM_VERIFY_TLS", "false").lower() not in ("0", "false", "no"))
+        if verify_tls is None:
+            self.verify_ssl: bool = os.getenv("VEEAM_VERIFY_TLS", "false").strip().lower() not in ("0", "false", "no")
+        else:
+            self.verify_ssl = bool(verify_tls)
 
         self.username: Optional[str] = username or os.getenv("VEEAM_USERNAME") or None
         self.password: Optional[str] = password or os.getenv("VEEAM_PASSWORD") or None
@@ -111,19 +116,13 @@ class VeeamClient:
     ) -> httpx.Response:
         url = path_or_url if path_or_url.startswith("http") else f"{self.base_url}/{path_or_url.lstrip('/')}"
         async with httpx.AsyncClient(verify=self.verify_ssl, timeout=self.timeout) as c:
-            try:
+            r = await c.request(method.upper(), url, params=params, json=json_body, headers=self._headers(headers))
+            if r.status_code == 401 and retry_on_401 and self._can_login():
+                # intenta login y reintenta una vez
+                await self._login_refresh()
                 r = await c.request(method.upper(), url, params=params, json=json_body, headers=self._headers(headers))
-                if r.status_code == 401 and retry_on_401 and self._can_login():
-                    # intenta login y reintenta una vez
-                    await self._login_refresh()
-                    r = await c.request(method.upper(), url, params=params, json=json_body, headers=self._headers(headers))
-                r.raise_for_status()
-                return r
-            except httpx.HTTPStatusError:
-                # Propagamos con info
-                raise
-            except Exception:
-                raise
+            r.raise_for_status()
+            return r
 
     async def _get_json(self, url_or_path: str, *, params: Optional[Mapping[str, Any]] = None) -> Any:
         r = await self._request("GET", url_or_path, params=params)
@@ -150,7 +149,6 @@ class VeeamClient:
             "grant_type": "password",
             "username": self.username,
             "password": self.password,
-            # en versiones nuevas el scope puede omitirse o ser '*'
             "scope": "*",
         }
         headers = {
@@ -168,7 +166,42 @@ class VeeamClient:
                 self.access_token = tok
                 _write_token_cache(tok)
 
-    # ---------------- Convenience (lo usan tus endpoints enriched) ----------------
+    # ---------------- Convenience (lo usan tus endpoints) ----------------
+
+    async def server_time(self) -> Dict[str, Any]:
+        """
+        Devuelve hora del VBR. Algunas builds exponen /api/v1/serverTime.
+        """
+        try:
+            j = await self._get_json("/api/v1/serverTime")
+            return j if isinstance(j, dict) else {"serverTime": j}
+        except Exception:
+            # fallback a /api/v1/server-time si existiera en alguna build
+            try:
+                j = await self._get_json("/api/v1/server-time")
+                return j if isinstance(j, dict) else {"serverTime": j}
+            except Exception:
+                return {"serverTime": None}
+
+    async def get_all_content_publication_mounts(self) -> List[Dict[str, Any]]:
+        """
+        Best-effort para mounts de publicación de contenido.
+        Probamos varios paths comunes y normalizamos a lista.
+        """
+        candidates = [
+            "/api/v1/contentPublication/mounts",
+            "/api/v1/content-publication/mounts",
+            "/api/v1/contentHub/publicationMounts",
+        ]
+        for p in candidates:
+            try:
+                j = await self._get_json(p, params={"limit": 2000})
+                lst = to_list(j)
+                if lst:
+                    return lst
+            except Exception:
+                continue
+        return []
 
     async def last_session_for_job(self, job_id: str) -> Any:
         # GET /api/v1/jobs/{jobId}/sessions?limit=1

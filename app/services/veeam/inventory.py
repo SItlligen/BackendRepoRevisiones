@@ -21,12 +21,10 @@ class InventoryMixin:
 
     # ✅ Agregado: mounts de Content Publication (con fallbacks)
     async def get_all_content_publication_mounts(self, limit: int = 2000) -> List[Dict[str, Any]]:
-        # endpoint más común
         data = await self._get_json(f"{self.base_url}/api/v1/contentPublicationMounts", params={"limit": limit})
         items = to_list(data)
         if items:
             return items
-        # fallbacks (por si la build usa otra ruta)
         for path in ("/api/v1/contentMounts", "/api/v1/publicationMounts"):
             data = await self._get_json(f"{self.base_url}{path}", params={"limit": limit})
             items = to_list(data)

@@ -1,39 +1,28 @@
 # app/main.py
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-import os
 
 from .config import settings
 from .database import init_db
-
-# Routers existentes
 from .routers import auth, servers, veeam, reports, jobs, diag, jobs_activity
 from .routers import users as users_router
-from .routers import veeam_jobs
-# NUEVOS routers “fast” e “inventory”
-from .routers import veeam_fast, veeam_inventory
-# 👇 Incluye backups
-from .routers import veeam_backups
+from .routers import veeam_jobs, veeam_fast, veeam_inventory, veeam_backups
+from .routers import encryption as encryption_router
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Veeam CRUD Backend", version="0.1.0")
 
     init_db()
 
-    extra_origin = os.getenv("FRONTEND_ORIGIN", "").strip()
-    allow_origins = ["http://localhost:5173", "http://127.0.0.1:5173"], ["*"]
-    if extra_origin:
-        allow_origins.append(extra_origin)
-
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=True,
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
-    # Routers
+    # Routers de siempre
     app.include_router(auth.router)
     app.include_router(servers.router)
     app.include_router(veeam.router)
@@ -42,10 +31,14 @@ def create_app() -> FastAPI:
     app.include_router(jobs.router)
     app.include_router(diag.router)
     app.include_router(users_router.router)
-    app.include_router(veeam_jobs.router)
-    app.include_router(veeam_fast.router)
-    app.include_router(veeam_inventory.router)
-    app.include_router(veeam_backups.router) 
+
+    # Rutas Veeam usadas por el frontend
+    app.include_router(veeam_jobs.router)       # /veeam/jobs/...
+    app.include_router(veeam_fast.router)       # /veeam/fast/...
+    app.include_router(veeam_inventory.router)  # /veeam/inventory/...
+    app.include_router(veeam_backups.router)    # /veeam/backups/...
+
+    app.include_router(encryption_router.router)
 
     @app.get("/health", tags=["system"])
     def health():
@@ -74,6 +67,5 @@ def create_app() -> FastAPI:
                 print(f"[WARN] scheduler shutdown: {e}")
 
     return app
-
 
 app = create_app()

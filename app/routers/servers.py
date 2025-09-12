@@ -16,12 +16,12 @@ router = APIRouter(prefix="/servers", tags=["servers"])
 # ----------------- Helpers -----------------
 def _ensure_admin(user: User) -> None:
     if not user.is_admin:
-        raise HTTPException(403, "Solo admin")
+        raise HTTPException(status_code=403, detail="Solo admin")
 
 def _server_or_404(session: Session, server_id: int) -> Server:
     s = session.get(Server, server_id)
     if not s:
-        raise HTTPException(404, "Server not found")
+        raise HTTPException(status_code=404, detail="Server not found")
     return s
 
 def _ensure_access(user: User, session: Session, server_id: int) -> None:
@@ -29,7 +29,7 @@ def _ensure_access(user: User, session: Session, server_id: int) -> None:
         return
     if server_id not in set(permitted_server_ids(user, session)):
         # 404 para no filtrar existencia
-        raise HTTPException(404, "Server not found")
+        raise HTTPException(status_code=404, detail="Server not found")
 
 def _as_read(s: Server) -> ServerRead:
     return ServerRead(
@@ -82,7 +82,6 @@ def list_servers(
         ).all()
     return [_as_read(s) for s in rows]
 
-
 @router.post("", response_model=ServerRead)
 def create_server_ep(
     data: ServerCreate,
@@ -104,7 +103,6 @@ def create_server_ep(
     session.refresh(s)
     return _as_read(s)
 
-
 @router.get("/{server_id}", response_model=ServerRead)
 def get_server(
     server_id: int,
@@ -115,7 +113,6 @@ def get_server(
     s = _server_or_404(session, server_id)
     _ensure_access(user, session, server_id)
     return _as_read(s)
-
 
 @router.patch("/{server_id}", response_model=ServerRead)
 def update_server_partial(
@@ -148,7 +145,6 @@ def update_server_partial(
     session.commit()
     session.refresh(s)
     return _as_read(s)
-
 
 @router.delete("/{server_id}")
 def delete_server(
@@ -204,7 +200,8 @@ def delete_server(
     except IntegrityError as e:
         session.rollback()
         raise HTTPException(
-            409, "No se pudo eliminar por referencias activas (FK). Intenta con ?force=true."
+            status_code=409,
+            detail="No se pudo eliminar por referencias activas (FK). Intenta con ?force=true."
         ) from e
 
     return {
@@ -213,7 +210,6 @@ def delete_server(
         "jobs_unlinked": jobs_cnt,
         "sessions_unlinked": sess_cnt,
     }
-
 
 @router.post("/secure/re-encrypt")
 def reencrypt_passwords(

@@ -14,10 +14,6 @@ class JobsMixin:
 
     # ---------- Métricas por sesión (detalle + taskSessions) ----------
     async def session_totals(self, session_id: str) -> Dict[str, Any]:
-        """
-        Devuelve métricas sumadas de la sesión:
-          processed_gb, read_gb, transferred_gb, duration_sec, status, start, end
-        """
         detail = await self._get_json(f"{self.base_url}/api/v1/sessions/{session_id}")
         if not isinstance(detail, dict):
             return {
@@ -26,7 +22,6 @@ class JobsMixin:
                 "start": None, "end": None,
             }
 
-        # Stats del detalle, si vienen
         stats = detail.get("statistics") or detail.get("progress") or {}
         processed = stats.get("processedData") or stats.get("processed")
         read = stats.get("readData") or stats.get("read")
@@ -36,12 +31,10 @@ class JobsMixin:
         read_gb = self._gb(read) or 0.0
         xfer_gb = self._gb(xfer) or 0.0
 
-        # Tiempos
         st = as_dt(detail.get("startTime") or detail.get("creationTime"))
         en = as_dt(detail.get("endTime") or detail.get("finishTime"))
         duration = int((en - st).total_seconds()) if (st and en) else 0
 
-        # Si no hubo bytes a nivel sesión, intentar sumar por taskSessions
         if processed_gb == 0.0 and read_gb == 0.0 and xfer_gb == 0.0:
             tasks = await self._get_json(f"{self.base_url}/api/v1/sessions/{session_id}/taskSessions")
             for t in to_list(tasks):
@@ -50,7 +43,6 @@ class JobsMixin:
                 read_gb      += self._gb(tstats.get("readData") or tstats.get("read")) or 0.0
                 xfer_gb      += self._gb(tstats.get("transferredData") or tstats.get("transferred")) or 0.0
 
-        # Status “mejor esfuerzo”
         status = None
         if isinstance(detail.get("result"), dict):
             status = detail["result"].get("result") or detail["result"].get("status") or detail["result"].get("state")
@@ -72,7 +64,7 @@ class JobsMixin:
             "end": en.isoformat() if isinstance(en, datetime) else None,
         }
 
-    # ---------- Lista “config” de jobs (preferida para autocompletes) ----------
+    # ---------- Lista “config” de jobs ----------
     async def list_jobs(self, limit: int = 500) -> List[dict]:
         items = await self._first_json((
             f"{self.base_url}/api/v1/jobs?limit={limit}",
@@ -82,7 +74,6 @@ class JobsMixin:
         if isinstance(items, list) and items:
             return items
 
-        # Fallback 1: /jobs/states
         arr = to_list(await self._get_json(f"{self.base_url}/api/v1/jobs/states", params={"limit": limit}))
         if isinstance(arr, list) and arr:
             out = [{
@@ -95,7 +86,6 @@ class JobsMixin:
             if out:
                 return out
 
-        # Fallback 2: derivar desde /sessions
         arr = to_list(await self._get_json(f"{self.base_url}/api/v1/sessions", params={"limit": 200}))
         if isinstance(arr, list) and arr:
             by_job: Dict[str, dict] = {}
@@ -114,12 +104,10 @@ class JobsMixin:
                 return list(by_job.values())
         return []
 
-    # ---------- Jobs “rápidos” desde sesiones cacheadas ----------
     async def list_jobs_from_recent_sessions(self, days: int = 30, limit: int = 1000) -> List[dict]:
-        from .aggregates import AggregatesMixin  # sólo para claridad
+        from .aggregates import AggregatesMixin
         return await self.list_jobs_fast(days=days, session_limit=limit)
 
-    # ---------- Obtener un job por id ----------
     async def get_job(self, job_id: str) -> Optional[dict]:
         items = await self._first_json((
             f"{self.base_url}/api/v1/jobs/{job_id}",
@@ -145,7 +133,6 @@ class JobsMixin:
                     return s
         return None
 
-    # ---------- Buscar ----------
     async def search_jobs(self, name_contains: str, limit: int = 1000) -> List[dict]:
         name = (name_contains or "").strip().lower()
         seen, out = set(), []
@@ -177,7 +164,6 @@ class JobsMixin:
                 break
         return out
 
-    # ---------- Actividad ----------
     async def list_activity(self, job_name_contains: str, days: int = 7, run_by: Optional[str] = None, limit: int = 500) -> List[dict]:
         name = (job_name_contains or "").strip().lower()
         who = (run_by or "").strip().lower()
@@ -185,7 +171,6 @@ class JobsMixin:
         raw = to_list(await self._get_json(f"{self.base_url}/api/v1/sessions", params={"limit": max(limit, 1000)}))
         cutoff = datetime.utcnow() - timedelta(days=max(0, days or 0))
 
-        # Filtrado básico
         filtered = []
         for s in raw:
             nm = (s.get("name") or s.get("jobName") or "").strip()
@@ -199,15 +184,12 @@ class JobsMixin:
                 continue
             filtered.append(s)
 
-        # Hidratar y normalizar
         hydrated: List[dict] = []
         for s in filtered[:limit]:
             sid = s.get("id") or s.get("sessionId")
-            # Si el detalle existe, fusiónalo
             detail = await self._get_json(f"{self.base_url}/api/v1/sessions/{sid}") if sid else None
             self._merge_detail_into_session(s, detail)
 
-            # Inferencia de resultado si falta
             if not s.get("result"):
                 try:
                     events = await self._get_session_events_any(sid, limit=50) if hasattr(self, "_get_session_events_any") and sid else []
@@ -223,7 +205,6 @@ class JobsMixin:
 
         return hydrated
 
-    # ---------- Detalle de job ----------
     async def job_detail(self, job_id: str, limit: int = 20) -> Dict[str, Any]:
         job = await self._get_json(f"{self.base_url}/api/v1/jobs/{job_id}") or {}
 
@@ -259,17 +240,11 @@ class JobsMixin:
 
         return {"job": job_out, "sessions": norm_sessions}
 
-    # ---------- NUEVO: próxima ejecución ----------
     async def next_run_for_job(self, job_id: str) -> Optional[str]:
-        """
-        Best-effort: intenta leer en /jobs/{id} campos típicos de próxima ejecución.
-        Devuelve ISO si disponible, o None si el servidor no expone la info.
-        """
         j = await self.get_job(job_id)
         if not isinstance(j, dict):
             return None
 
-        # candidatos típicos
         for key in ("nextRun", "nextRunTime", "nextExecutionTime", "nextStartTime"):
             val = j.get(key)
             if isinstance(val, str) and val.strip():
@@ -282,7 +257,6 @@ class JobsMixin:
                 if isinstance(val, str) and val.strip():
                     return val.strip()
 
-        # algunos devuelven un bloque "periodicity"/"daily"/"weekly" con "nextOccurrence"
         for cand in ("periodicity", "daily", "weekly", "monthly"):
             blk = sched.get(cand) if isinstance(sched, dict) else None
             if isinstance(blk, dict):

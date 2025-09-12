@@ -176,7 +176,26 @@ class BaseVeeamClient:
             params = kwargs.get("params")
             log.debug("%s %s%s", method, url, f" params={params}" if params else "")
         async with httpx.AsyncClient(verify=self.verify, timeout=timeout) as c:
-            return await c.request(method, url, headers=await self._headers(), **kwargs)
+            # intento 1
+            r = await c.request(method, url, headers=await self._headers(), **kwargs)
+            if r.status_code != 401:
+                return r
+            # reintento suave: refresh_token
+            try:
+                if await self._refresh_grant():
+                    r = await c.request(method, url, headers=await self._headers(), **kwargs)
+                    if r.status_code != 401:
+                        return r
+            except Exception:
+                pass
+            # reintento fuerte: password grant (si no estamos en modo token)
+            try:
+                if settings.veeam_auth_mode != "token" and self.username and self.password:
+                    await self._password_grant()
+                    r = await c.request(method, url, headers=await self._headers(), **kwargs)
+            except Exception:
+                pass
+            return r  # deja que el caller decida (server_time hace raise_for_status)
 
     async def _get_json(self, url: str, params: Optional[dict] = None, timeout: float = None):
         r = await self._request("GET", url, params=params, timeout=timeout or self._default_timeout)
@@ -238,48 +257,31 @@ class BaseVeeamClient:
         """
         Convierte a GB de forma robusta:
           - int/float: si es muy grande se asume bytes -> GB, si no ya está en GB.
-          - str: acepta "39.2", "39.2 GB", "23.5 GiB", "512 MB", "120 KB", etc.
+          - str: acepta "39.2", "39.2 GB", "23.5 GiB", "512 MB", "120 KB", "1048576 B"
           - dict: busca claves típicas en bytes o en strings con unidades.
         """
         if x is None:
             return None
-
         try:
-            # numérico directo
             if isinstance(x, (int, float)):
                 val = float(x)
-                # umbral: si parece bytes, pásalo a GB; si no, ya son GB
                 return round(val / (1024 ** 3), 2) if val > 10_000_000 else round(val, 2)
-
-            # string con o sin unidad
             if isinstance(x, str):
                 s = x.strip()
-                # "39.2" -> GB directo
                 import re
                 if re.fullmatch(r"-?\d+(\.\d+)?", s or ""):
-                    val = float(s)
-                    return round(val, 2)
-                # "39.2 GB" / "23.5 GiB" / "512 MB" / "120 KB" / "1048576 B"
+                    return round(float(s), 2)
                 m = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*$", s)
                 if m:
                     val = float(m.group(1))
                     unit = m.group(2).lower()
-                    # normaliza
-                    if unit in ("gb", "gib", "g", "gig", "gbyte", "gbytes"):
-                        return round(val, 2)
-                    if unit in ("mb", "mib", "m", "meg", "mbyte", "mbytes"):
-                        return round(val / 1024.0, 2)
-                    if unit in ("kb", "kib", "k", "kbyte", "kbytes"):
-                        return round(val / (1024.0 * 1024.0), 2)
-                    if unit in ("b", "bytes", "byte"):
-                        return round(val / (1024.0 ** 3), 2)
-                    if unit in ("tb", "tib", "t", "tbyte", "tbytes"):
-                        return round(val * 1024.0, 2)
+                    if unit in ("gb", "gib", "g", "gig", "gbyte", "gbytes"): return round(val, 2)
+                    if unit in ("mb", "mib", "m", "meg", "mbyte", "mbytes"):  return round(val / 1024.0, 2)
+                    if unit in ("kb", "kib", "k", "kbyte", "kbytes"):          return round(val / (1024.0 * 1024.0), 2)
+                    if unit in ("b", "bytes", "byte"):                          return round(val / (1024.0 ** 3), 2)
+                    if unit in ("tb", "tib", "t", "tbyte", "tbytes"):           return round(val * 1024.0, 2)
                 return None
-
-            # dict con posibles claves (bytes o strings con unidades)
             if isinstance(x, dict):
-                # intenta primero claves “bytes”
                 for k in (
                     "bytes","value","total","processed","processedBytes",
                     "processed_data","processedData","read","readBytes","readData",
@@ -295,9 +297,7 @@ class BaseVeeamClient:
                             return g
         except Exception:
             return None
-
         return None
-
 
     @staticmethod
     def _pick_run_by(s: Dict[str, Any]) -> str:
@@ -318,8 +318,6 @@ class BaseVeeamClient:
         s.setdefault("result", detail.get("result"))
         s.setdefault("startTime", detail.get("startTime") or detail.get("creationTime"))
         s.setdefault("endTime", detail.get("endTime") or detail.get("finishTime"))
-
-        # Fusiona estadísticas del detalle dentro de la sesión base
         dstats = detail.get("statistics") or detail.get("progress") or {}
         if isinstance(dstats, dict):
             s.setdefault("statistics", {})
@@ -329,7 +327,6 @@ class BaseVeeamClient:
                       "success","warnings","errors"):
                 if k in dstats and s["statistics"].get(k) is None:
                     s["statistics"][k] = dstats[k]
-            # reflejar contadores en llaves planas (success/warning/error)
             for src, dst in (("success","success"),("warnings","warning"),("errors","error")):
                 if s.get(dst) is None and dstats.get(src) is not None:
                     s[dst] = dstats.get(src)
@@ -360,80 +357,13 @@ class BaseVeeamClient:
     def normalize_job(self, j: dict) -> dict: return _normalize_job(j)
     def normalize_session(self, s: dict) -> dict: return _normalize_session(s)
 
-    # ---------- NUEVO: helpers para últimos totales de sesión ----------
+    # ---------- helpers para últimas sesiones ----------
     async def last_session_for_job(self, job_id: str) -> dict | None:
         """Devuelve la última sesión (objeto del listado) de un job."""
         url = f"{self.base_url}/api/v1/sessions"
         data = await self._get_json(url, params={"jobId": job_id, "limit": 1})
         items = (data or {}).get("data") if isinstance(data, dict) else None
         return items[0] if isinstance(items, list) and items else None
-
-    async def session_totals(self, session_id: str) -> dict:
-        """
-        Devuelve totales de una sesión:
-          status, start, end, duration_sec, processed_gb, read_gb, transferred_gb,
-          success, warning, error.
-        Si el detalle no trae statistics, suma los taskSessions.
-        """
-        # Detalle de sesión
-        ses_url = f"{self.base_url}/api/v1/sessions/{session_id}"
-        ses = await self._get_json(ses_url) or {}
-
-        stats = ses.get("statistics") or ses.get("progress") or {}
-
-        def _to_float(x): 
-            try:
-                return float(x or 0)
-            except Exception:
-                return 0.0
-
-        processed = _to_float(stats.get("processedData"))
-        read      = _to_float(stats.get("readData"))
-        xfer      = _to_float(stats.get("transferredData"))
-        succ      = int(_to_float(stats.get("success")))
-        warn      = int(_to_float(stats.get("warnings")))
-        err       = int(_to_float(stats.get("errors")))
-
-        # Si no hay bytes en el detalle, sumar por tareas
-        if processed == 0 and read == 0 and xfer == 0:
-            ts_url = f"{self.base_url}/api/v1/sessions/{session_id}/taskSessions"
-            ts = await self._get_json(ts_url) or {}
-            for t in (ts.get("data") or []):
-                tstats = t.get("statistics") or t.get("progress") or {}
-                processed += _to_float(tstats.get("processedData"))
-                read      += _to_float(tstats.get("readData"))
-                xfer      += _to_float(tstats.get("transferredData"))
-                succ      += int(_to_float(tstats.get("success")))
-                warn      += int(_to_float(tstats.get("warnings")))
-                err       += int(_to_float(tstats.get("errors")))
-
-        # Conversión a GB (heurística robusta ya contemplada en _gb)
-        p_gb = self._gb(processed) if processed else 0.0
-        r_gb = self._gb(read) if read else 0.0
-        x_gb = self._gb(xfer) if xfer else 0.0
-
-        # tiempos
-        st = as_dt(ses.get("startTime") or ses.get("creationTime"))
-        en = as_dt(ses.get("endTime") or ses.get("finishTime"))
-        dur = int((en - st).total_seconds()) if (st and en) else None
-
-        # outcome “limpio”
-        from ..veeam_normalize import _normalize_outcome
-        status = _normalize_outcome({**ses, "result": ses.get("result")})
-
-        return {
-            "status": status,
-            "start": st.isoformat() if st else None,
-            "end": en.isoformat() if en else None,
-            "duration_sec": dur,
-            "processed_gb": p_gb or 0.0,
-            "read_gb": r_gb or 0.0,
-            "transferred_gb": x_gb or 0.0,
-            "success": succ,
-            "warning": warn,
-            "error": err,
-            "raw_session": ses,
-        }
 
     # cache para sesiones compartida por los mixins
     async def _recent_sessions_cached(self, limit: int = 400, ttl: int = 20) -> list[dict]:

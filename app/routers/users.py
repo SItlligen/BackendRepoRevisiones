@@ -1,21 +1,31 @@
+# app/routers/users.py
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from datetime import datetime, timedelta
+import os
+
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select, delete
+
 from ..database import get_session
 from ..security import get_current_user, hash_password
 from ..models import User, UserServer, Server
 
 router = APIRouter(prefix="/users", tags=["users"])
 
-#Schemas 
+# TTL (en segundos) para considerar "conectado"
+ONLINE_TTL_SEC = int(os.getenv("ONLINE_TTL_SEC", "30"))
+
+# ==== Schemas ====
 class UserOut(BaseModel):
     id: int
     username: str
     full_name: Optional[str] = None
     is_admin: bool
     is_active: bool
-    server_ids: List[int] = []
+    server_ids: List[int] = Field(default_factory=list)
+    online: bool
+    last_seen: Optional[str] = None  # ISO8601
 
 class UserCreate(BaseModel):
     username: str
@@ -23,7 +33,7 @@ class UserCreate(BaseModel):
     password: str = Field(min_length=6)
     is_admin: bool = False
     is_active: bool = True
-    server_ids: List[int] = []
+    server_ids: List[int] = Field(default_factory=list)
 
 class UserUpdate(BaseModel):
     full_name: Optional[str] = None
@@ -34,37 +44,58 @@ class UserUpdate(BaseModel):
 class PasswordUpdate(BaseModel):
     password: str = Field(min_length=6)
 
-#Helpers
-def _user_to_out(session: Session, u: User) -> UserOut:
-    rows = session.exec(select(UserServer.server_id).where(UserServer.user_id == u.id)).all()
+# ==== Helpers ====
+def _user_to_out(session: Session, u: User, *, now: Optional[datetime] = None) -> UserOut:
+    rows = session.exec(
+        select(UserServer.server_id).where(UserServer.user_id == u.id)
+    ).all()
     server_ids = [r[0] if isinstance(r, (tuple, list)) else r for r in rows]
+
+    _now = now or datetime.utcnow()
+    online = False
+    if getattr(u, "last_seen", None) is not None:
+        # last_seen se guarda naive (UTC). Comparamos con utcnow() naive.
+        online = (_now - u.last_seen) <= timedelta(seconds=ONLINE_TTL_SEC)
+
     return UserOut(
-        id=u.id, username=u.username, full_name=u.full_name,
-        is_admin=u.is_admin, is_active=u.is_active, server_ids=server_ids
+        id=u.id,
+        username=u.username,
+        full_name=u.full_name,
+        is_admin=u.is_admin,
+        is_active=u.is_active,
+        server_ids=server_ids,
+        online=online,
+        # Exportamos como ISO y añadimos "Z" para indicar UTC.
+        last_seen=(u.last_seen.isoformat() + "Z") if u.last_seen else None,
     )
 
 def _assert_admin(u: User):
     if not u.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo administradores")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Solo administradores"
+        )
 
 def _validate_servers_exist(session: Session, server_ids: List[int]):
     if not server_ids:
         return
-    rows = session.exec(select(Server.id).where(Server.id.in_(server_ids))).all()
+    rows = session.exec(
+        select(Server.id).where(Server.id.in_(server_ids))
+    ).all()
     found = set([r[0] if isinstance(r, (tuple, list)) else r for r in rows])
     missing = [sid for sid in server_ids if sid not in found]
     if missing:
         raise HTTPException(status_code=400, detail=f"server_ids inexistentes: {missing}")
 
-#Endpoints
+# ==== Endpoints ====
 @router.get("", response_model=List[UserOut])
 def list_users(
     session: Session = Depends(get_session),
     current: User = Depends(get_current_user),
 ):
     _assert_admin(current)
+    now = datetime.utcnow()
     users = session.exec(select(User).order_by(User.id)).all()
-    return [_user_to_out(session, u) for u in users]
+    return [_user_to_out(session, u, now=now) for u in users]
 
 @router.post("", response_model=UserOut, status_code=201)
 def create_user(
@@ -74,7 +105,9 @@ def create_user(
 ):
     _assert_admin(current)
 
-    exists = session.exec(select(User).where(User.username == payload.username)).first()
+    exists = session.exec(
+        select(User).where(User.username == payload.username)
+    ).first()
     if exists:
         raise HTTPException(status_code=400, detail="El username ya existe")
 
@@ -86,6 +119,7 @@ def create_user(
         password_hash=hash_password(payload.password),
         is_admin=payload.is_admin,
         is_active=payload.is_active,
+        last_seen=None,  # se actualizará en el primer request autenticado
     )
     session.add(u)
     session.flush()  # para tener u.id
@@ -106,7 +140,7 @@ def get_user(
     _assert_admin(current)
     u = session.get(User, user_id)
     if not u:
-        raise HTTPException(404, "Usuario no existe")
+        raise HTTPException(status_code=404, detail="Usuario no existe")
     return _user_to_out(session, u)
 
 @router.patch("/{user_id}", response_model=UserOut)
@@ -119,7 +153,7 @@ def update_user(
     _assert_admin(current)
     u = session.get(User, user_id)
     if not u:
-        raise HTTPException(404, "Usuario no existe")
+        raise HTTPException(status_code=404, detail="Usuario no existe")
 
     if payload.full_name is not None:
         u.full_name = payload.full_name
@@ -130,7 +164,9 @@ def update_user(
 
     if payload.server_ids is not None:
         _validate_servers_exist(session, payload.server_ids)
-        current_rows = session.exec(select(UserServer.server_id).where(UserServer.user_id == u.id)).all()
+        current_rows = session.exec(
+            select(UserServer.server_id).where(UserServer.user_id == u.id)
+        ).all()
         current_ids = set([r[0] if isinstance(r, (tuple, list)) else r for r in current_rows])
         new_ids = set(payload.server_ids)
 
@@ -161,7 +197,7 @@ def change_password(
     _assert_admin(current)
     u = session.get(User, user_id)
     if not u:
-        raise HTTPException(404, "Usuario no existe")
+        raise HTTPException(status_code=404, detail="Usuario no existe")
     u.password_hash = hash_password(payload.password)
     session.add(u)
     session.commit()

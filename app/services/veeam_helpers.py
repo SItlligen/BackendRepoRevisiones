@@ -3,6 +3,27 @@ from __future__ import annotations
 from typing import Optional, Any, List
 from datetime import datetime, timezone
 
+def parse_bool(v: Any, *, default: bool = False) -> bool:
+    """
+    Boolean robusto:
+      - True  para: True, 1, "1", "true", "yes", "on"
+      - False para: False, 0, "0", "false", "no", "off"
+      - default si None o string vacío.
+    """
+    if v is None:
+        return default
+    if isinstance(v, bool):
+        return v
+    s = str(v).strip().lower()
+    if s == "":
+        return default
+    if s in {"1", "true", "yes", "y", "on"}:
+        return True
+    if s in {"0", "false", "no", "n", "off"}:
+        return False
+    # fallback: todo string no vacío → True
+    return True
+
 def to_list(x: Any, key: str | None = None) -> List:
     """
     Convierte un payload en lista de forma robusta.

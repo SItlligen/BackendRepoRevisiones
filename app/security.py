@@ -1,17 +1,20 @@
 # app/security.py
 from datetime import datetime, timedelta
-from typing import Optional, List, Sequence, Any
+from typing import Optional, List, Sequence, Any, Dict
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
 from passlib.context import CryptContext
 from sqlmodel import Session, select
+
 from .config import settings
 from .database import get_session
 from .models import User, UserServer, Server
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+# Para Swagger/Docs: el endpoint "estilo OAuth2" es /auth/token
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
 
 # -----------------------------
 # CONTRASEÑAS y Tokens
@@ -22,13 +25,23 @@ def hash_password(password: str) -> str:
 def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
-def create_access_token(subject: str, expires_minutes: Optional[int] = None) -> str:
+def create_access_token(
+    subject: str,
+    *,
+    expires_minutes: Optional[int] = None,
+    claims: Optional[Dict[str, Any]] = None,
+) -> str:
     """
-    subject: normalmente el ID del usuario en formato string (p. ej. str(user.id))
+    Crea un JWT con:
+      - sub: id del usuario
+      - exp: expiración
+      - claims opcionales: p.ej. {"is_admin": True, "username": "admin"}
     """
     exp_minutes = expires_minutes or settings.jwt_expire_minutes
     expire = datetime.utcnow() + timedelta(minutes=exp_minutes)
-    payload = {"sub": subject, "exp": expire}
+    payload: Dict[str, Any] = {"sub": subject, "exp": expire}
+    if claims:
+        payload.update(claims)
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 # -----------------------------
@@ -55,6 +68,7 @@ def get_current_user(
 ) -> User:
     """
     Lee el JWT, toma `sub` como ID numérico del usuario y lo busca por PK.
+    También actualiza `last_seen` para marcar actividad reciente.
     """
     cred_exc = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -63,7 +77,9 @@ def get_current_user(
     )
     try:
         payload = jwt.decode(
-            token, settings.jwt_secret, algorithms=[settings.jwt_algorithm]
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],  # explícito
         )
         sub = payload.get("sub")
         if sub is None:
@@ -71,15 +87,24 @@ def get_current_user(
         try:
             user_id = int(sub)
         except (TypeError, ValueError):
-            # sub no es un entero válido
             raise cred_exc
     except JWTError:
         raise cred_exc
 
-    # Busca por clave primaria (robusto si cambia el username)
     user = session.get(User, user_id)
     if not user or not user.is_active:
         raise cred_exc
+
+    # Heartbeat de actividad: actualiza last_seen (máx. 1 vez por minuto)
+    try:
+        now = datetime.utcnow()
+        if getattr(user, "last_seen", None) is None or (now - user.last_seen).total_seconds() >= 60:
+            user.last_seen = now
+            session.add(user)
+            session.commit()
+    except Exception:
+        session.rollback()
+
     return user
 
 def permitted_server_ids(user: User, session: Session) -> List[int]:

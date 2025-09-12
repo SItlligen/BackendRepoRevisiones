@@ -58,7 +58,10 @@ def login(data: LoginReq, session: Session = Depends(get_session)):
             detail="Usuario o contraseña inválidos",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    token = create_access_token(str(user.id))
+    token = create_access_token(
+        str(user.id),
+        claims={"is_admin": bool(user.is_admin), "username": user.username},
+    )
     return {"access_token": token, "token_type": "bearer", "user": _user_public(user)}
 
 @router.post("/token")
@@ -78,13 +81,30 @@ def login_token(
             detail="Usuario o contraseña inválidos",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    token = create_access_token(str(user.id))
+    token = create_access_token(
+        str(user.id),
+        claims={"is_admin": bool(user.is_admin), "username": user.username},
+    )
     return {"access_token": token, "token_type": "bearer"}
 
 @router.get("/me")
 def me(user: User = Depends(get_current_user)):
     """Perfil público del usuario autenticado."""
     return _user_public(user)
+
+@router.post("/logout")
+def logout(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Cierra sesión y marca al usuario como offline inmediato.
+    Limpia last_seen para que no cuente dentro del TTL de 'online'.
+    """
+    current_user.last_seen = None
+    session.add(current_user)
+    session.commit()
+    return {"ok": True}
 
 @router.post("/dev/create-user")
 def dev_create_user(payload: SeedReq, session: Session = Depends(get_session)):
