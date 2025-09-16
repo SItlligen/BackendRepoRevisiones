@@ -2,6 +2,7 @@
 from __future__ import annotations
 from typing import Optional, Any, List
 from datetime import datetime, timezone
+import re
 
 def parse_bool(v: Any, *, default: bool = False) -> bool:
     """
@@ -63,3 +64,27 @@ def gb(x) -> Optional[float]:
         return round(v / (1024 ** 3), 2) if v > 10_000_000 else round(v, 2)
     except Exception:
         return None
+
+# =========================
+# NUEVO: extracción de código de cliente (c20, c15, c30, etc.)
+# =========================
+_PREFIX_RE = re.compile(r"^(c\d{1,3})[\-_]", re.IGNORECASE)
+_ANY_RE = re.compile(r"\b(c\d{1,3})\b", re.IGNORECASE)
+
+def extract_client_code(name: str | None) -> Optional[str]:
+    """
+    Dado un nombre de backup, intenta extraer el prefijo de cliente:
+      - 'c20-...' o 'c20_...' → 'c20'
+      - fallback: cualquier token 'cNN' en el string.
+    Devuelve en minúsculas o None si no encuentra.
+    """
+    if not name:
+        return None
+    s = str(name).strip().lower()
+    m = _PREFIX_RE.match(s)
+    if m:
+        return m.group(1)
+    m = _ANY_RE.search(s)
+    if m:
+        return m.group(1)
+    return None

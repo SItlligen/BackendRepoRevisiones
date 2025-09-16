@@ -59,10 +59,6 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _sync_token_minutes(self) -> "Settings":
-        """
-        Si en .env solo viene una de las dos variables, sincronizamos la otra
-        para que el resto del código funcione igual (compatibilidad).
-        """
         jem_env = "JWT_EXPIRE_MINUTES" in os.environ
         ate_env = "ACCESS_TOKEN_EXPIRE_MINUTES" in os.environ
         if jem_env and not ate_env:
@@ -82,18 +78,21 @@ class Settings(BaseSettings):
         description="Fernet base64-url key for secrets encryption",
     )
 
+    # --- ReportsDB (FastApi_main) ---
+    reportsdb_base_url: str = Field(default="", alias="REPORTSDB_BASE_URL")  # <-- NUEVO
+
     # --- CORS/TLS (opcionales; útil en prod) ---
     frontend_origin: Optional[str] = Field(default=None, alias="FRONTEND_ORIGIN")
-    extra_allowed_origins: Optional[str] = Field(default=None, alias="EXTRA_ALLOWED_ORIGINS")  # lista separada por comas
+    extra_allowed_origins: Optional[str] = Field(default=None, alias="EXTRA_ALLOWED_ORIGINS")
     vbr_verify_tls_default: Optional[bool] = Field(default=None, alias="VBR_VERIFY_TLS_DEFAULT")
-    requests_ca_bundle: Optional[str] = Field(default=None, alias="REQUESTS_CA_BUNDLE")  # ruta a bundle CA custom
+    requests_ca_bundle: Optional[str] = Field(default=None, alias="REQUESTS_CA_BUNDLE")
 
     # --- Carga de .env ---
     model_config = SettingsConfigDict(
         env_file=".env",              # backend/.env
         env_file_encoding="utf-8",
-        case_sensitive=False,         # permite MAYUS/minus en nombres
-        extra="ignore",               # ignora claves extra en .env
+        case_sensitive=False,
+        extra="ignore",
     )
 
 

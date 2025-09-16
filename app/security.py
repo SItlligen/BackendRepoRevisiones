@@ -23,7 +23,10 @@ def hash_password(password: str) -> str:
     return pwd_context.hash(password)
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
+    try:
+        return pwd_context.verify(plain, hashed)
+    except Exception:
+        return False
 
 def create_access_token(
     subject: str,
@@ -33,7 +36,7 @@ def create_access_token(
 ) -> str:
     """
     Crea un JWT con:
-      - sub: id del usuario
+      - sub: id del usuario (string)
       - exp: expiración
       - claims opcionales: p.ej. {"is_admin": True, "username": "admin"}
     """
@@ -79,7 +82,7 @@ def get_current_user(
         payload = jwt.decode(
             token,
             settings.jwt_secret,
-            algorithms=[settings.jwt_algorithm],  # explícito
+            algorithms=[settings.jwt_algorithm],
         )
         sub = payload.get("sub")
         if sub is None:

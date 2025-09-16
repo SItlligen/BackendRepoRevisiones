@@ -37,12 +37,21 @@ class SeedReq(BaseModel):
 
 # ========= Helpers =========
 def _user_public(u: User) -> Dict[str, Any]:
-    return {
+    """
+    Campos públicos que el front necesita. No exponemos hashes ni flags internos.
+    Incluye client_codes para que el UI pueda depurar más fácil si hace falta.
+    """
+    out: Dict[str, Any] = {
         "id": u.id,
         "username": u.username,
         "full_name": u.full_name,
-        "is_admin": u.is_admin,
+        "is_admin": bool(u.is_admin),
+        "is_active": bool(u.is_active),
     }
+    # client_codes es TEXT JSON en modelos.py; lo exponemos solo si existe
+    if hasattr(u, "client_codes"):
+        out["client_codes"] = u.client_codes
+    return out
 
 # ========= Endpoints =========
 @router.post("/login", response_model=LoginResp)
@@ -58,6 +67,9 @@ def login(data: LoginReq, session: Session = Depends(get_session)):
             detail="Usuario o contraseña inválidos",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Usuario inactivo")
+
     token = create_access_token(
         str(user.id),
         claims={"is_admin": bool(user.is_admin), "username": user.username},
@@ -81,6 +93,9 @@ def login_token(
             detail="Usuario o contraseña inválidos",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Usuario inactivo")
+
     token = create_access_token(
         str(user.id),
         claims={"is_admin": bool(user.is_admin), "username": user.username},

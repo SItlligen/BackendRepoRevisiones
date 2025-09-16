@@ -18,6 +18,9 @@ class User(SQLModel, table=True):
     # última vez visto (UTC naive); comparado con datetime.utcnow()
     last_seen: Optional[datetime] = Field(default=None, index=True)
 
+    # NUEVO: JSON como texto con los códigos permitidos (ej: ["c20","c15"] o ["*"])
+    client_codes: str = Field(default='["*"]', description="Lista JSON en texto, p.ej. [\"c20\",\"c15\"] o [\"*\"]")
+
 
 class UserServer(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id", primary_key=True, index=True)
